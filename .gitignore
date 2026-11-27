@@ -1,0 +1,8 @@
+
+# Generated files and datasets
+node_modules/
+dist/
+*.vtp
+*.backup
+*.before-*
+.DS_Store
