@@ -6,3 +6,4 @@ dist/
 *.backup
 *.before-*
 .DS_Store
+*.zip
