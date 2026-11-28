@@ -7,3 +7,7 @@ dist/
 *.before-*
 .DS_Store
 *.zip
+__pycache__/
+*.pyc
+data/output/
+.pytest_cache/

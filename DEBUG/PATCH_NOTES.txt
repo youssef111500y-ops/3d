@@ -1,0 +1,30 @@
+PATCH NOTES
+===========
+
+Root cause addressed:
+The React app constructed a separate public URL for port 8000 by rewriting
+the browser hostname. This is fragile in GitHub Codespaces and can fail when
+the API port is private or the forwarded hostname differs.
+
+Changes:
+- src/DicomWorkspace.jsx: API base changed to same-origin '/api'.
+- vite.config.js: Vite proxy forwards '/api/*' to http://127.0.0.1:8000/*
+  and strips the '/api' prefix.
+- FastAPI routes and DICOM processing logic are unchanged.
+- 3D Viewer, WSS visualization, comparison tools, and datasets are unchanged.
+
+Apply in Codespaces:
+1. Copy the changed src/DicomWorkspace.jsx and vite.config.js into the repo.
+2. Stop the existing Vite process with Ctrl+C in its terminal.
+3. Ensure the API is running in one terminal:
+   .venv-dicom/bin/uvicorn dicom_api:app --host 0.0.0.0 --port 8000
+4. Start Vite in another terminal:
+   npm run dev -- --host 0.0.0.0
+5. Reload port 5173 and click 'Load Research Dataset 008'.
+
+The Vite proxy is for this Codespaces development setup. A production
+deployment needs an equivalent reverse-proxy/API configuration.
+
+The original uploaded ZIP did not contain the DICOM/STL case files. The API
+expects them at data/dicom/008 and data/annotations/008. Keep those folders
+in the Codespace; this patched archive does not delete or replace them.

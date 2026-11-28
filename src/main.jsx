@@ -185,6 +185,8 @@ function VisualizationLab({ patientCase, onNewCase }) {
     for (let i = 0; i < data.getNumberOfArrays(); i++) {
       const array = data.getArrayByIndex(i)
       if (!array) continue
+      // Surface normals are geometry, not a measured field: keep them for shading, do not offer them as a scalar.
+      if (array.getName() === 'Normals') continue
 
       const values = array.getData()
       if (!values || !values.length) continue
@@ -793,7 +795,7 @@ function VisualizationLab({ patientCase, onNewCase }) {
     fetch('/data/C0001.vtp')
       .then(response => {
         if (!response.ok) {
-          throw new Error('Could not load C0001.vtp')
+          throw new Error('The example model /data/C0001.vtp is not included in this project. Reconstruct a model in section 04 or use Upload VTP.')
         }
 
         return response.blob()

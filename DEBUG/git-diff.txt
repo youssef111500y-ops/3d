@@ -1,0 +1,547 @@
+diff --git a/src/main.jsx b/src/main.jsx
+index d244ba2..7d78d87 100644
+--- a/src/main.jsx
++++ b/src/main.jsx
+@@ -1,5 +1,7 @@
+ 
+ import React, { useEffect, useRef, useState } from 'react'
++import PatientIntake from './PatientIntake.jsx'
++import DicomWorkspace from './DicomWorkspace.jsx'
+ import { createRoot } from 'react-dom/client'
+ 
+ import '@kitware/vtk.js/Rendering/Profiles/Geometry'
+@@ -10,10 +12,13 @@ import vtkActor from '@kitware/vtk.js/Rendering/Core/Actor'
+ import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransferFunction'
+ import vtkCellPicker from '@kitware/vtk.js/Rendering/Core/CellPicker'
+ import vtkSphereSource from '@kitware/vtk.js/Filters/Sources/SphereSource'
++import vtkPolyData from '@kitware/vtk.js/Common/DataModel/PolyData.js'
++import vtkPoints from '@kitware/vtk.js/Common/Core/Points.js'
++import vtkCellArray from '@kitware/vtk.js/Common/Core/CellArray.js'
+ 
+ import './style.css'
+ 
+-function App() {
++function VisualizationLab({ patientCase, onNewCase }) {
+   const containerRef = useRef(null)
+   const comparisonContainerRef = useRef(null)
+   const comparisonVtkRef = useRef(null)
+@@ -26,6 +31,9 @@ function App() {
+   const pickerRef = useRef(null)
+   const markerRef = useRef(null)
+   const markerSourceRef = useRef(null)
++  const comparisonPolyDataRef = useRef(null)
++  const mainVectorActorRef = useRef(null)
++  const comparisonVectorActorRef = useRef(null)
+ 
+   const [loading, setLoading] = useState(true)
+   const [error, setError] = useState('')
+@@ -45,6 +53,10 @@ function App() {
+   const [association, setAssociation] = useState('Cell')
+   const [range, setRange] = useState(null)
+   const [selection, setSelection] = useState(null)
++  const [vectorVisible, setVectorVisible] = useState(false)
++  const [vectorField, setVectorField] = useState('WSS_average')
++  const [vectorDensity, setVectorDensity] = useState(500)
++  const [vectorScale, setVectorScale] = useState(1)
+ 
+   useEffect(() => {
+     const view = vtkGenericRenderWindow.newInstance({
+@@ -313,6 +325,252 @@ function App() {
+     view.getRenderWindow().render()
+   }
+ 
++
++  function removeVectorOverlay(which) {
++    const isMain = which === 'main'
++    const view = isMain ? vtkRef.current : comparisonVtkRef.current
++    const actorRef = isMain ? mainVectorActorRef : comparisonVectorActorRef
++
++    if (view && actorRef.current) {
++      view.getRenderer().removeActor(actorRef.current)
++      view.getRenderWindow().render()
++    }
++
++    actorRef.current = null
++  }
++
++  function createWssVectorActor(polydata) {
++    if (!polydata) return null
++
++    const cellData = polydata.getCellData()
++    let vectorArray = null
++
++    for (let i = 0; i < cellData.getNumberOfArrays(); i++) {
++      const candidate = cellData.getArrayByIndex(i)
++      if (candidate && candidate.getName() === vectorField) {
++        vectorArray = candidate
++        break
++      }
++    }
++
++    if (!vectorArray || vectorArray.getNumberOfComponents() !== 3) {
++      throw new Error(`${vectorField} is not available as a 3-component Cell Data array.`)
++    }
++
++    const polys = polydata.getPolys()
++    const connectivity = polys?.getData()
++    const sourcePoints = polydata.getPoints()?.getData()
++
++    if (!connectivity?.length || !sourcePoints?.length) {
++      throw new Error('The selected VTP model has no polygon surface data.')
++    }
++
++    const bounds = polydata.getBounds()
++    const dx = bounds[1] - bounds[0]
++    const dy = bounds[3] - bounds[2]
++    const dz = bounds[5] - bounds[4]
++    const diagonal = Math.sqrt(dx * dx + dy * dy + dz * dz)
++
++    if (!Number.isFinite(diagonal) || diagonal <= 0) {
++      throw new Error('Could not calculate model dimensions.')
++    }
++
++    const vertsCount = polydata.getVerts()?.getNumberOfCells?.() || 0
++    const linesCount = polydata.getLines()?.getNumberOfCells?.() || 0
++    const cellOffset = vertsCount + linesCount
++
++    const numberOfPolyCells = polys.getNumberOfCells()
++    const tuples = vectorArray.getNumberOfTuples()
++    const stride = Math.max(1, Math.ceil(numberOfPolyCells / vectorDensity))
++
++    const vectors = []
++    let maxMagnitude = 0
++
++    for (let localCellId = 0; localCellId < numberOfPolyCells; localCellId += stride) {
++      const cellId = cellOffset + localCellId
++      if (cellId >= tuples) continue
++
++      const offset = cellId * 3
++      const vx = vectorArray.getData()[offset]
++      const vy = vectorArray.getData()[offset + 1]
++      const vz = vectorArray.getData()[offset + 2]
++
++      const magnitude = Math.sqrt(vx * vx + vy * vy + vz * vz)
++      if (!Number.isFinite(magnitude) || magnitude === 0) continue
++
++      // Find the polygon and calculate its geometric center.
++      let cursor = 0
++      let currentCell = 0
++      let centerX = 0
++      let centerY = 0
++      let centerZ = 0
++      let found = false
++
++      while (cursor < connectivity.length) {
++        const count = connectivity[cursor++]
++        if (currentCell === localCellId) {
++          for (let j = 0; j < count; j++) {
++            const pointId = connectivity[cursor + j]
++            centerX += sourcePoints[pointId * 3]
++            centerY += sourcePoints[pointId * 3 + 1]
++            centerZ += sourcePoints[pointId * 3 + 2]
++          }
++
++          if (count > 0) {
++            centerX /= count
++            centerY /= count
++            centerZ /= count
++            found = true
++          }
++          break
++        }
++
++        cursor += count
++        currentCell++
++      }
++
++      if (!found) continue
++
++      vectors.push({
++        x: centerX, y: centerY, z: centerZ,
++        vx, vy, vz, magnitude
++      })
++
++      maxMagnitude = Math.max(maxMagnitude, magnitude)
++    }
++
++    if (!vectors.length || maxMagnitude === 0) {
++      throw new Error(`No usable vectors found in ${vectorField}.`)
++    }
++
++    const coordinates = []
++    const lineValues = []
++    let pointId = 0
++
++    const addLine = (a, b) => {
++      coordinates.push(...a, ...b)
++      lineValues.push(2, pointId, pointId + 1)
++      pointId += 2
++    }
++
++    const maxLength = diagonal * 0.045 * vectorScale
++
++    for (const v of vectors) {
++      const magnitudeRatio = v.magnitude / maxMagnitude
++      const length = maxLength * (0.25 + 0.75 * magnitudeRatio)
++
++      const inv = 1 / v.magnitude
++      const ux = v.vx * inv
++      const uy = v.vy * inv
++      const uz = v.vz * inv
++
++      // Build a perpendicular basis for the arrow head.
++      let rx = Math.abs(ux) < 0.8 ? 1 : 0
++      let ry = Math.abs(ux) < 0.8 ? 0 : 1
++      let rz = 0
++
++      let sx = uy * rz - uz * ry
++      let sy = uz * rx - ux * rz
++      let sz = ux * ry - uy * rx
++      const sideLength = Math.sqrt(sx * sx + sy * sy + sz * sz) || 1
++
++      sx /= sideLength
++      sy /= sideLength
++      sz /= sideLength
++
++      const start = [v.x, v.y, v.z]
++      const end = [
++        v.x + ux * length,
++        v.y + uy * length,
++        v.z + uz * length
++      ]
++
++      const headLength = length * 0.28
++      const headWidth = length * 0.13
++
++      const base = [
++        end[0] - ux * headLength,
++        end[1] - uy * headLength,
++        end[2] - uz * headLength
++      ]
++
++      const left = [
++        base[0] + sx * headWidth,
++        base[1] + sy * headWidth,
++        base[2] + sz * headWidth
++      ]
++
++      const right = [
++        base[0] - sx * headWidth,
++        base[1] - sy * headWidth,
++        base[2] - sz * headWidth
++      ]
++
++      addLine(start, end)
++      addLine(end, left)
++      addLine(end, right)
++    }
++
++    const arrowPolyData = vtkPolyData.newInstance()
++    const arrowPoints = vtkPoints.newInstance()
++    arrowPoints.setData(new Float32Array(coordinates), 3)
++
++    const arrowLines = vtkCellArray.newInstance()
++    arrowLines.setData(new Uint32Array(lineValues))
++
++    arrowPolyData.setPoints(arrowPoints)
++    arrowPolyData.setLines(arrowLines)
++
++    const arrowMapper = vtkMapper.newInstance()
++    arrowMapper.setInputData(arrowPolyData)
++    arrowMapper.setScalarVisibility(false)
++
++    const arrowActor = vtkActor.newInstance()
++    arrowActor.setMapper(arrowMapper)
++    arrowActor.getProperty().setColor(1, 0.72, 0.12)
++    arrowActor.getProperty().setLineWidth(2.5)
++    arrowActor.getProperty().setLighting(false)
++
++    return arrowActor
++  }
++
++  function refreshVectorOverlays() {
++    removeVectorOverlay('main')
++    removeVectorOverlay('comparison')
++
++    if (!vectorVisible) return
++
++    try {
++      if (polyDataRef.current && vtkRef.current) {
++        const actor = createWssVectorActor(polyDataRef.current)
++        if (actor) {
++          vtkRef.current.getRenderer().addActor(actor)
++          mainVectorActorRef.current = actor
++          vtkRef.current.getRenderWindow().render()
++        }
++      }
++
++      if (comparisonPolyDataRef.current && comparisonVtkRef.current) {
++        const actor = createWssVectorActor(comparisonPolyDataRef.current)
++        if (actor) {
++          comparisonVtkRef.current.getRenderer().addActor(actor)
++          comparisonVectorActorRef.current = actor
++          comparisonVtkRef.current.getRenderWindow().render()
++        }
++      }
++
++      setError('')
++      setComparisonError('')
++    } catch (err) {
++      console.error('WSS vector visualization error:', err)
++      setError(`WSS Vectors: ${err.message}`)
++    }
++  }
++
++  useEffect(() => {
++    refreshVectorOverlays()
++  }, [vectorVisible, vectorField, vectorDensity, vectorScale, details, comparisonDetails])
++
+   async function loadComparisonFile(file) {
+     if (!file || !comparisonVtkRef.current) return
+ 
+@@ -329,6 +587,7 @@ function App() {
+ 
+       const polydata = reader.getOutputData(0)
+       if (!polydata) throw new Error('Could not read comparison VTP file.')
++      comparisonPolyDataRef.current = polydata
+ 
+       const pointArrays = getArrays(polydata.getPointData(), 'Point')
+       const cellArrays = getArrays(polydata.getCellData(), 'Cell')
+@@ -817,6 +1076,135 @@ It does not constitute a clinical risk assessment.
+ 
+   return (
+     <main>
++      {patientCase && (
++        <section style={{
++          background: '#111d30',
++          border: '1px solid #287fa9',
++          borderRadius: 12,
++          padding: 20,
++          marginBottom: 20,
++          color: '#e5edf8'
++        }}>
++          <div style={{
++            display: 'flex',
++            justifyContent: 'space-between',
++            alignItems: 'center',
++            gap: 12,
++            flexWrap: 'wrap'
++          }}>
++            <div>
++              <span style={{ color: '#65c9dc', fontSize: 12 }}>ACTIVE RESEARCH CASE</span>
++              <h2 style={{ margin: '6px 0' }}>Patient {patientCase.patientId}</h2>
++              <span style={{ color: '#9db0c7', fontSize: 12 }}>{patientCase.caseId}</span>
++            </div>
++            <button onClick={onNewCase} style={{
++              background: '#287fa9',
++              color: 'white',
++              border: 0,
++              borderRadius: 7,
++              padding: '11px 16px',
++              cursor: 'pointer'
++            }}>Create Another Case</button>
++          </div>
++          <div style={{
++            display: 'grid',
++            gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))',
++            gap: 12,
++            marginTop: 18
++          }}>
++            {[
++              ['Age / Sex', `${patientCase.age} / ${patientCase.sex}`],
++              ['Location', patientCase.location],
++              ['Type', patientCase.type],
++              ['Maximum Diameter', patientCase.maxDiameter ? `${patientCase.maxDiameter} mm` : 'Not provided'],
++              ['Dome Height', patientCase.domeHeight ? `${patientCase.domeHeight} mm` : 'Not provided'],
++              ['Neck Width', patientCase.neckWidth ? `${patientCase.neckWidth} mm` : 'Not provided'],
++              ['Hypertension', patientCase.hypertension],
++              ['Smoking', patientCase.smoking]
++            ].map(([label, value]) => (
++              <div key={label} style={{
++                background: '#1c2b40',
++                borderRadius: 8,
++                padding: 12,
++                display: 'flex',
++                flexDirection: 'column',
++                gap: 7
++              }}>
++                <span style={{ color: '#8fa6bf', fontSize: 12 }}>{label}</span>
++                <strong style={{ overflowWrap: 'anywhere' }}>{value}</strong>
++              </div>
++            ))}
++          </div>
++
++          <div style={{
++            marginTop: 20,
++            padding: 16,
++            background: '#0b1422',
++            border: '1px solid #293b55',
++            borderRadius: 9
++          }}>
++            <h3 style={{ marginTop: 0 }}>Clinical & Morphological Details</h3>
++            <div style={{
++              display: 'grid',
++              gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))',
++              gap: 14
++            }}>
++              {[
++                ['Sex', patientCase.sex],
++                ['Medical History', patientCase.history],
++                ['Dome Width', patientCase.domeWidth ? `${patientCase.domeWidth} mm` : 'Not provided'],
++                ['Parent Vessel Diameter', patientCase.vesselDiameter ? `${patientCase.vesselDiameter} mm` : 'Not provided'],
++                ['Irregular Shape', patientCase.irregularity],
++                ['Daughter Sac / Blebs', patientCase.daughterSac],
++                ['Smoking', patientCase.smoking],
++                ['Aneurysm Notes', patientCase.notes]
++              ].map(([label, value]) => (
++                <div key={label}>
++                  <div style={{ color: '#8fa6bf', fontSize: 12 }}>{label}</div>
++                  <div style={{
++                    color: '#e5edf8',
++                    marginTop: 5,
++                    overflowWrap: 'anywhere'
++                  }}>{value || 'Not provided'}</div>
++                </div>
++              ))}
++            </div>
++
++            <div style={{
++              borderTop: '1px solid #293b55',
++              marginTop: 18,
++              paddingTop: 16
++            }}>
++              <h3>Medical Imaging Files</h3>
++              <p style={{ color: '#9db0c7' }}>
++                Modality: {patientCase.imagingModality || 'Not specified'}
++              </p>
++              {patientCase.imagingFiles?.length ? (
++                <ul style={{ color: '#b8c8dc', paddingLeft: 20 }}>
++                  {patientCase.imagingFiles.map((file, index) => (
++                    <li key={`${file.name}-${index}`} style={{ marginTop: 6 }}>
++                      {file.name}
++                    </li>
++                  ))}
++                </ul>
++              ) : (
++                <p style={{ color: '#9db0c7' }}>No imaging files selected.</p>
++              )}
++              <p style={{ color: '#f2c879', fontSize: 12 }}>
++                Selected files are not yet processed or used to generate this 3D model.
++              </p>
++            </div>
++          </div>
++
++          <p style={{ color: '#f2c879', fontSize: 12, marginTop: 14 }}>
++            The displayed VTP model is an example dataset, not a reconstruction of this patient.
++          </p>
++        </section>
++      )}
++      <DicomWorkspace
++        patientCase={patientCase}
++        onModelReady={(file) => loadFile(file)}
++      />
+       <header>
+         <div>
+           <span className="eyebrow">MEDICAL 3D VISUALIZATION</span>
+@@ -1204,6 +1592,78 @@ It does not constitute a clinical risk assessment.
+         </section>
+       )}
+ 
++      <section style={panelStyle}>
++        <div style={panelHeaderStyle}>
++          <div>
++            <h2>WSS Vector Visualization</h2>
++            <p style={{ color: '#9db0c7' }}>
++              Surface wall-shear-stress vector directions
++            </p>
++          </div>
++
++          <label style={{ display: 'flex', gap: 9, alignItems: 'center' }}>
++            <input
++              type="checkbox"
++              checked={vectorVisible}
++              onChange={e => setVectorVisible(e.target.checked)}
++            />
++            Show WSS Vectors
++          </label>
++        </div>
++
++        <div style={gridStyle}>
++          <InfoItem
++            label="Vector Field"
++            value={
++              <select
++                value={vectorField}
++                onChange={e => setVectorField(e.target.value)}
++                style={{ padding: 9, borderRadius: 6, width: '100%' }}
++              >
++                <option value="WSS_average">WSS_average</option>
++                <option value="PSWSS">PSWSS</option>
++              </select>
++            }
++          />
++
++          <InfoItem
++            label={`Vector Density: ${vectorDensity}`}
++            value={
++              <input
++                type="range"
++                min="100"
++                max="2500"
++                step="100"
++                value={vectorDensity}
++                onChange={e => setVectorDensity(Number(e.target.value))}
++                style={{ width: '100%' }}
++              />
++            }
++          />
++
++          <InfoItem
++            label={`Vector Scale: ${vectorScale.toFixed(1)}x`}
++            value={
++              <input
++                type="range"
++                min="0.3"
++                max="3"
++                step="0.1"
++                value={vectorScale}
++                onChange={e => setVectorScale(Number(e.target.value))}
++                style={{ width: '100%' }}
++              />
++            }
++          />
++        </div>
++
++        <p style={{ color: '#9db0c7', fontSize: 13, marginTop: 15 }}>
++          Arrows represent wall shear stress vectors on the vessel surface.
++          They do not represent blood velocity inside the vessel.
++          Load a comparison VTP to display vectors on both models.
++        </p>
++      </section>
++
+       <footer>
+         Aneurisk CFD Dataset · Source data is not modified
+       </footer>
+@@ -1289,4 +1749,21 @@ const infoItemStyle = {
+   minWidth: 0
+ }
+ 
+-createRoot(document.getElementById('root')).render(<App />)
++
++function ResearchPortal() {
++  const [patientCase, setPatientCase] = useState(null)
++
++  if (!patientCase) {
++    return <PatientIntake onCreate={setPatientCase} />
++  }
++
++  return (
++    <VisualizationLab
++      patientCase={patientCase}
++      onNewCase={() => setPatientCase(null)}
++    />
++  )
++}
++
++createRoot(document.getElementById('root')).render(<ResearchPortal />)
++

@@ -1,0 +1,11 @@
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
+SimpleITK>=2.3
+numpy>=1.26
+scipy>=1.11
+scikit-image>=0.22
+vtk>=9.3
+Pillow>=10.0
+httpx>=0.27
+pytest>=8.0

@@ -1,0 +1,8 @@
+ M src/main.jsx
+?? __pycache__/
+?? aneurysm_project_debug.zip
+?? data/
+?? dicom_api.py
+?? src/DicomWorkspace.jsx
+?? src/PatientIntake.jsx
+?? src/main.jsx.patient-module-backup
